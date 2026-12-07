@@ -52,25 +52,63 @@ another publisher's image, such as `ghcr.io/your-org/shrunk:latest`.
 ### Immutable deployment image
 
 The checked-in digest is updated deliberately when a new image is reviewed and
-accepted, not automatically. Before an upgrade, check that the intended commit
-tag resolves to the digest you are about to pin:
+accepted, not automatically. A clean installation follows the quick start above.
+An upgrade pins a candidate digest, verifies it, and then redeploys over the
+running service without regenerating its token or touching the data volume.
+
+To upgrade, pick the new revision and define the candidate once:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/shrunk-db/shrunk:sha-<full-commit>
+candidate_commit=<full-commit>    # the revision the new image was built from
+candidate_digest=sha256:<digest>  # the published digest for that revision
 ```
 
-Compare the top-level `Digest:` line with the value in `compose.yaml`. To confirm
-the download on the deploying host, pull the digest and inspect the same
-digest-qualified reference:
+Edit the digest in `compose.yaml`, `README.md`, and this document to
+`$candidate_digest` first, then verify the candidate that will actually run.
+The revision's commit tag must resolve to the pinned digest:
 
 ```sh
-docker pull ghcr.io/shrunk-db/shrunk@sha256:373c87809255ec8b23b9c71660fab7624d06ad039062be0f042f44ca40755314
-docker inspect --format '{{json .RepoDigests}}' ghcr.io/shrunk-db/shrunk@sha256:373c87809255ec8b23b9c71660fab7624d06ad039062be0f042f44ca40755314
+docker buildx imagetools inspect "ghcr.io/shrunk-db/shrunk:sha-$candidate_commit"
 ```
 
-`RepoDigests` must list the same digest. To upgrade, replace the digest in
-`compose.yaml`, `README.md`, and this document, then run through the quick start
-above.
+Compare the top-level `Digest:` line with `$candidate_digest`. Then confirm the
+download on the deploying host:
+
+```sh
+docker pull "ghcr.io/shrunk-db/shrunk@$candidate_digest"
+docker inspect --format '{{json .RepoDigests}}' "ghcr.io/shrunk-db/shrunk@$candidate_digest"
+```
+
+`RepoDigests` must list the same digest.
+
+Redeploy with the existing token and data. With Compose, keep `SHRUNK_TOKEN`
+from the secret store and apply the new image:
+
+```sh
+docker compose up -d
+docker compose ps
+```
+
+`docker compose up -d` recreates the service on the pinned image and keeps the
+named volume; avoid `docker compose down`, which only adds downtime. With
+standalone Docker, replace the container with the same token, volume, and
+hardened runtime options:
+
+```sh
+docker stop shrunk && docker rm shrunk
+docker run -d --name shrunk \
+  -p 127.0.0.1:8080:8080 \
+  -e SHRUNK_TOKEN \
+  -v shrunk-data:/data \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  --memory=512m --cpus=2 --pids-limit=64 \
+  "ghcr.io/shrunk-db/shrunk@$candidate_digest"
+```
+
+Reuse the existing `SHRUNK_TOKEN`; generating a new one invalidates every
+client even though the volume keeps its data. Confirm `curl --fail
+http://127.0.0.1:8080/healthz` before returning traffic to the service, and
+note the previous digest so a rollback can pin it again.
 
 `SHRUNK_IMAGE` overrides the pinned default for a whole deployment:
 
