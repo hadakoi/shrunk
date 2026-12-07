@@ -52,17 +52,25 @@ another publisher's image, such as `ghcr.io/your-org/shrunk:latest`.
 ### Immutable deployment image
 
 The checked-in digest is updated deliberately when a new image is reviewed and
-accepted, not automatically. Verify a digest before upgrading:
+accepted, not automatically. Before an upgrade, check that the intended commit
+tag resolves to the digest you are about to pin:
+
+```sh
+docker buildx imagetools inspect ghcr.io/shrunk-db/shrunk:sha-<full-commit>
+```
+
+Compare the top-level `Digest:` line with the value in `compose.yaml`. To confirm
+the download on the deploying host, pull the digest and inspect the same
+digest-qualified reference:
 
 ```sh
 docker pull ghcr.io/shrunk-db/shrunk@sha256:373c87809255ec8b23b9c71660fab7624d06ad039062be0f042f44ca40755314
-docker inspect --format '{{json .RepoDigests}}' ghcr.io/shrunk-db/shrunk:latest
+docker inspect --format '{{json .RepoDigests}}' ghcr.io/shrunk-db/shrunk@sha256:373c87809255ec8b23b9c71660fab7624d06ad039062be0f042f44ca40755314
 ```
 
-`RepoDigests` must list the same digest. Each published image is also tagged
-`sha-<full-commit>` for the revision it was built from, so a digest can be tied
-back to the source it claims. To upgrade, replace the digest in `compose.yaml`,
-`README.md`, and this document, then run through the quick start above.
+`RepoDigests` must list the same digest. To upgrade, replace the digest in
+`compose.yaml`, `README.md`, and this document, then run through the quick start
+above.
 
 `SHRUNK_IMAGE` overrides the pinned default for a whole deployment:
 
