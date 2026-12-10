@@ -52,9 +52,29 @@ another publisher's image, such as `ghcr.io/your-org/shrunk:latest`.
 ### Immutable deployment image
 
 Maintainers update the digest in `compose.yaml`, `README.md`, and this guide
-together when accepting a release. For an existing deployment, record the
-previous digest and keep the original launch configuration for rollback.
-Skip the fresh-install commands above, which generate a new token.
+together when accepting a release. For an existing deployment, keep the original
+Compose project, files, and environment or the original `docker run` command.
+Preserve the exact `/data` mount and token value or mounted token file. Check
+that the replacement uses the same effective `SHRUNK_RETENTION_MS` and
+`SHRUNK_RETENTION_INTERVAL_MS` settings, including unset values. If enabled,
+retention runs before the service accepts traffic.
+
+**Prepare rollback.** Before replacing the service, set `running_container`
+with `running_container=$(docker compose ps -q shrunk)` in the original Compose
+project, or with `running_container=shrunk` for the standalone container named
+`shrunk`. Tag the image ID from that container and verify the local tag:
+
+```sh
+previous_image_id=$(docker container inspect --format '{{.Image}}' \
+  "${running_container:?Set running_container}") &&
+  rollback_image="shrunk-rollback:${previous_image_id#sha256:}" &&
+  docker image tag "$previous_image_id" "$rollback_image" &&
+  [ "$(docker image inspect --format '{{.Id}}' "$rollback_image")" = "$previous_image_id" ] &&
+  printf 'Rollback image %s (%s)\n' "$rollback_image" "$previous_image_id"
+```
+
+Record the printed tag and ID before continuing. Keep the image on this host,
+or save a copy with `docker image save -o shrunk-rollback.tar "$rollback_image"`.
 
 Set `candidate_commit` to the full source commit and `candidate_digest` to
 the published digest including `sha256:`. Check the intended commit tag:
@@ -78,18 +98,18 @@ customized it for `SHRUNK_TOKEN_FILE`, retain that variable and secret mount.
 Set `SHRUNK_IMAGE` to the full value of `$candidate_image` in your deployment
 configuration. Update any shell or `.env` overrides, or unset them everywhere
 if the Compose default already matches.
-Check the resolved image before recreating the service:
+Use `jq` to check the image resolved for `shrunk` before recreating the service:
 
 ```sh
-resolved_image=$(docker compose config --images shrunk) &&
+resolved_image=$(docker compose config --format json shrunk |
+  jq -er '.services.shrunk.image') &&
   [ "$resolved_image" = "${candidate_image:?Verify the candidate first}" ] &&
   docker compose up -d shrunk &&
   docker compose ps shrunk
 ```
 
-If the images differ, the command skips deployment. Check the override and
-run `docker compose config --images shrunk` again. There is no need to run
-`docker compose down`.
+If the images differ, check the override and rerun the block. Compose recreates
+the service in place.
 
 **Standalone Docker.** Prepare the original `docker run` command with only
 the image changed to `"$candidate_image"`. Keep the exact named volume or
@@ -102,8 +122,33 @@ Once the replacement command is ready, stop the existing container with
 `docker stop --time 60 shrunk` (allow longer for large checkpoints). After a
 clean shutdown, run `docker rm shrunk` and start the prepared replacement.
 
-For either method, confirm `curl --fail http://127.0.0.1:8080/healthz` and
-check the expected data with an authenticated query before restoring traffic.
+**Roll back.** If needed, load the archive with
+`docker image load -i shrunk-rollback.tar`. Check that
+`docker image inspect --format '{{.Id}}' "$rollback_image"` returns the recorded
+ID. Stop the current writer before reusing its data mount:
+
+- With Compose, set `SHRUNK_IMAGE` to `$rollback_image` in the deployment
+  configuration. In the original project, verify the resolved rollback image
+  before stopping the service:
+
+  ```sh
+  export SHRUNK_IMAGE="${rollback_image:?Set rollback_image}"
+  resolved_image=$(docker compose config --format json shrunk |
+    jq -er '.services.shrunk.image') &&
+    [ "$resolved_image" = "$rollback_image" ] &&
+    docker compose stop shrunk &&
+    docker compose up -d --pull never shrunk
+  ```
+
+- With standalone Docker, use the same graceful stop and removal procedure
+  if the replacement exists. Run the original `docker run` command with
+  `--pull=never` and `$rollback_image`.
+
+Use the original mount, credentials, and retention settings. Any writes or
+retention deletions committed to that mount persist through the image rollback.
+After either an upgrade or a rollback, confirm
+`curl --fail http://127.0.0.1:8080/healthz` and check the expected data with an
+authenticated query before restoring traffic.
 
 Configure the token in your deployment's secret store so it survives a new shell.
 For a file-mounted secret, set `SHRUNK_TOKEN_FILE=/run/secrets/shrunk_token` instead
