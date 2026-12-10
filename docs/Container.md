@@ -51,71 +51,59 @@ another publisher's image, such as `ghcr.io/your-org/shrunk:latest`.
 
 ### Immutable deployment image
 
-The checked-in digest is updated deliberately when a new image is reviewed and
-accepted, not automatically. A clean installation follows the quick start above.
-An upgrade pins a candidate digest, verifies it, and then redeploys over the
-running service without regenerating its token or touching the data volume.
+Maintainers update the digest in `compose.yaml`, `README.md`, and this guide
+together when accepting a release. For an existing deployment, record the
+previous digest and keep the original launch configuration for rollback.
+Skip the fresh-install commands above, which generate a new token.
 
-To upgrade, pick the new revision and define the candidate once:
-
-```sh
-candidate_commit=<full-commit>    # the revision the new image was built from
-candidate_digest=sha256:<digest>  # the published digest for that revision
-```
-
-Edit the digest in `compose.yaml`, `README.md`, and this document to
-`$candidate_digest` first, then verify the candidate that will actually run.
-The revision's commit tag must resolve to the pinned digest:
+Set `candidate_commit` to the full source commit and `candidate_digest` to
+the published digest including `sha256:`. Check the intended commit tag:
 
 ```sh
-docker buildx imagetools inspect "ghcr.io/shrunk-db/shrunk:sha-$candidate_commit"
+candidate_image="ghcr.io/shrunk-db/shrunk@${candidate_digest:?Set candidate_digest}"
+docker buildx imagetools inspect "ghcr.io/shrunk-db/shrunk:sha-${candidate_commit:?Set candidate_commit}"
 ```
 
-Compare the top-level `Digest:` line with `$candidate_digest`. Then confirm the
-download on the deploying host:
+Stop unless the top-level `Digest:` matches `$candidate_digest`. On the deployment
+host, pull that exact image and confirm `RepoDigests` includes `$candidate_image`:
 
 ```sh
-docker pull "ghcr.io/shrunk-db/shrunk@$candidate_digest"
-docker inspect --format '{{json .RepoDigests}}' "ghcr.io/shrunk-db/shrunk@$candidate_digest"
+docker pull "$candidate_image" &&
+  docker image inspect --format '{{json .RepoDigests}}' "$candidate_image"
 ```
 
-`RepoDigests` must list the same digest.
-
-Redeploy with the existing token and data. With Compose, keep `SHRUNK_TOKEN`
-from the secret store and apply the new image:
+**Compose.** Use the same project, files, and environment as the running
+service. The checked-in file requires the existing `SHRUNK_TOKEN`. If you
+customized it for `SHRUNK_TOKEN_FILE`, retain that variable and secret mount.
+Set `SHRUNK_IMAGE` to the full value of `$candidate_image` in your deployment
+configuration. Update any shell or `.env` overrides, or unset them everywhere
+if the Compose default already matches.
+Check the resolved image before recreating the service:
 
 ```sh
-docker compose up -d
-docker compose ps
+resolved_image=$(docker compose config --images shrunk) &&
+  [ "$resolved_image" = "${candidate_image:?Verify the candidate first}" ] &&
+  docker compose up -d shrunk &&
+  docker compose ps shrunk
 ```
 
-`docker compose up -d` recreates the service on the pinned image and keeps the
-named volume; avoid `docker compose down`, which only adds downtime. With
-standalone Docker, replace the container with the same token, volume, and
-hardened runtime options:
+If the images differ, the command skips deployment. Check the override and
+run `docker compose config --images shrunk` again. There is no need to run
+`docker compose down`.
 
-```sh
-docker stop shrunk && docker rm shrunk
-docker run -d --name shrunk \
-  -p 127.0.0.1:8080:8080 \
-  -e SHRUNK_TOKEN \
-  -v shrunk-data:/data \
-  --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  --memory=512m --cpus=2 --pids-limit=64 \
-  "ghcr.io/shrunk-db/shrunk@$candidate_digest"
-```
+**Standalone Docker.** Prepare the original `docker run` command with only
+the image changed to `"$candidate_image"`. Keep the exact named volume or
+bind mount at `/data`, ports, resource limits, security options, and other
+settings. Reuse the original `SHRUNK_TOKEN` or, for file-based authentication,
+keep both `SHRUNK_TOKEN_FILE` and its readable secret mount. Never set both
+token variables.
 
-Reuse the existing `SHRUNK_TOKEN`; generating a new one invalidates every
-client even though the volume keeps its data. Confirm `curl --fail
-http://127.0.0.1:8080/healthz` before returning traffic to the service, and
-note the previous digest so a rollback can pin it again.
+Once the replacement command is ready, stop the existing container with
+`docker stop --time 60 shrunk` (allow longer for large checkpoints). After a
+clean shutdown, run `docker rm shrunk` and start the prepared replacement.
 
-`SHRUNK_IMAGE` overrides the pinned default for a whole deployment:
-
-```sh
-export SHRUNK_IMAGE=ghcr.io/your-org/shrunk:latest
-docker compose up -d
-```
+For either method, confirm `curl --fail http://127.0.0.1:8080/healthz` and
+check the expected data with an authenticated query before restoring traffic.
 
 Configure the token in your deployment's secret store so it survives a new shell.
 For a file-mounted secret, set `SHRUNK_TOKEN_FILE=/run/secrets/shrunk_token` instead
